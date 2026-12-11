@@ -50,6 +50,7 @@ const (
 	WorkflowNotFound      Reason = "WORKFLOW_NOT_FOUND"
 	WorkflowRunNotFound   Reason = "WORKFLOW_RUN_NOT_FOUND"
 	SnapshotNotFound      Reason = "SNAPSHOT_NOT_FOUND"
+	ConversationNotSaved  Reason = "CONVERSATION_NOT_SAVED"
 	SessionNotFound       Reason = "SESSION_NOT_FOUND"
 	WorkflowRunEnded      Reason = "WORKFLOW_RUN_ENDED"
 	SessionBusy           Reason = "SESSION_BUSY"
@@ -247,6 +248,13 @@ var catalog = []ReasonInfo{
 		Hint:        "Start a new conversation.",
 		Check:       "No snapshot with the given ID exists for the workflow run.",
 		Description: "No snapshot with the given ID exists for this workflow run.",
+	},
+	{
+		Reason: ConversationNotSaved, Area: AreaWorkflow, Status: codes.Unavailable,
+		Message:     "The conversation could not be saved.",
+		Hint:        "You can continue, but this point of the conversation cannot be restored later.",
+		Check:       "Taking or storing a snapshot failed; the run continues. Check the conversation storage (metadata.dependency) and the server logs under the error_id.",
+		Description: "A snapshot of the conversation could not be taken or stored. The workflow run continues.",
 	},
 	{
 		Reason: SessionNotFound, Area: AreaWorkflow, Status: codes.NotFound,
