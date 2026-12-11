@@ -71,6 +71,9 @@ const (
 	MetaModel             = "model"
 	MetaHttpStatus        = "http_status"
 	MetaRetryAfterSeconds = "retry_after_seconds"
+	// MetaDetail holds the specific message of a product fault, for support; clients
+	// show the generic message of the reason instead.
+	MetaDetail = "detail"
 )
 
 // Dependency names used in metadata.dependency. They describe the function of a
@@ -118,6 +121,8 @@ func New(reason Reason) *Error {
 
 // Newf creates an error with a custom client-facing message.
 // The message must be client-safe: no internal module names, secrets or stack traces.
+// For product faults (see ReasonInfo.ProductFault) the message is sent as metadata.detail
+// and clients get the generic message of the reason.
 func Newf(reason Reason, format string, args ...interface{}) *Error {
 	e := New(reason)
 	e.Message = fmt.Sprintf(format, args...)
@@ -319,6 +324,10 @@ func ClassifyPanic(r interface{}, fallback Reason) *Error {
 ///////////////////////////////////
 
 // Response serializes the error into the wire format. The debug text is included only if includeDebug is true.
+//
+// Product faults (problems only the product team can fix) always carry the generic
+// message and hint of their reason; a more specific message is moved to metadata.detail,
+// so that it reaches support without confusing users.
 func (e *Error) Response(includeDebug bool) *sharedtypes.ErrorResponse {
 	resp := &sharedtypes.ErrorResponse{
 		Code:          e.HTTPStatus(),
@@ -335,6 +344,18 @@ func (e *Error) Response(includeDebug bool) *sharedtypes.ErrorResponse {
 		for k, v := range e.Metadata {
 			resp.Metadata[k] = v
 		}
+	}
+	if info, known := Info(e.Reason); known && info.ProductFault {
+		if e.Message != "" && e.Message != info.Message {
+			if resp.Metadata == nil {
+				resp.Metadata = map[string]string{}
+			}
+			if _, set := resp.Metadata[MetaDetail]; !set {
+				resp.Metadata[MetaDetail] = e.Message
+			}
+		}
+		resp.Message = info.Message
+		resp.Hint = info.Hint
 	}
 	if includeDebug {
 		resp.Debug = truncate(e.Debug(), maxDebugLength)

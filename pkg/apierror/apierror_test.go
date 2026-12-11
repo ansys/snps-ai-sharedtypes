@@ -70,6 +70,11 @@ func TestCatalogIsConsistent(t *testing.T) {
 		seen[info.Reason] = true
 		assert.Regexp(t, upperSnake, string(info.Reason))
 		assert.NotEmpty(t, info.Message, info.Reason)
+		assert.NotEmpty(t, info.Check, info.Reason)
+		assert.NotContains(t, info.Message+info.Hint, "metadata.", "client texts of %s must not refer to metadata keys", info.Reason)
+		if info.ProductFault {
+			assert.Equal(t, productFaultHint, info.Hint, info.Reason)
+		}
 		assert.NotEmpty(t, info.Description, info.Reason)
 		assert.NotEmpty(t, info.Area, info.Reason)
 		assert.NotEqual(t, codes.OK, info.Status, info.Reason)
@@ -182,7 +187,7 @@ func TestFromResponseLegacy(t *testing.T) {
 
 func TestGRPCRoundTrip(t *testing.T) {
 	setProductionMode(t, false)
-	e := New(FunctionExecutionFailed).
+	e := New(LlmTimeout).
 		WithFunction("Ansys GPT search").
 		WithHint("Check the inputs.").
 		Wrap(errors.New("index out of range"))
@@ -191,10 +196,11 @@ func TestGRPCRoundTrip(t *testing.T) {
 	// grpc-go converts returned errors via GRPCStatus.
 	st, ok := status.FromError(e)
 	require.True(t, ok)
-	assert.Equal(t, codes.Internal, st.Code())
+
+	assert.Equal(t, codes.DeadlineExceeded, st.Code())
 
 	restored := FromGRPC(st.Err(), DepFunctionRuntime, DependencyError)
-	assert.Equal(t, FunctionExecutionFailed, restored.Reason)
+	assert.Equal(t, LlmTimeout, restored.Reason)
 	assert.Equal(t, "Ansys GPT search", restored.Metadata[MetaFunction])
 	assert.Equal(t, "Check the inputs.", restored.Hint)
 	assert.Equal(t, "id-2", restored.ErrorId)
@@ -286,7 +292,7 @@ func TestToClientSanitizesInProduction(t *testing.T) {
 	resp := ToClient(nil, errors.New("kvdb at 10.0.0.1 refused connection"))
 	assert.Equal(t, "INTERNAL_ERROR", resp.Reason)
 	assert.Equal(t, 500, resp.Code)
-	assert.Equal(t, "An internal error occurred.", resp.Message)
+	assert.Equal(t, "An unexpected error occurred.", resp.Message)
 	assert.Empty(t, resp.Debug)
 	require.NotEmpty(t, resp.ErrorId)
 
@@ -321,7 +327,7 @@ func TestClientText(t *testing.T) {
 	resp := New(SessionNotFound).Response(false)
 	resp.ErrorId = "abc"
 	assert.Equal(t,
-		"The session does not exist. The session may have ended or timed out; start a new one. (reason: SESSION_NOT_FOUND, error_id: abc)",
+		"The session has ended. Start a new session. (reason: SESSION_NOT_FOUND, error_id: abc)",
 		ClientText(resp))
 	assert.Empty(t, ClientText(nil))
 }
@@ -352,4 +358,30 @@ func TestStreamErrorChunkRoundTrip(t *testing.T) {
 	_, ok = ParseStreamError("regular chunk", FunctionExecutionFailed)
 	assert.False(t, ok)
 	assert.False(t, IsStreamError("regular chunk"))
+}
+
+func TestProductFaultHidesSpecificMessage(t *testing.T) {
+	e := Newf(FunctionExecutionFailed, "The function returned a value for output 'x' that is not of type string.").
+		WithHint("Check the inputs of the function.").
+		WithFunction("Ansys GPT search")
+
+	resp := e.Response(false)
+	assert.Equal(t, workflowFaultMessage, resp.Message)
+	assert.Equal(t, productFaultHint, resp.Hint)
+	assert.Equal(t, "The function returned a value for output 'x' that is not of type string.", resp.Metadata[MetaDetail])
+	assert.Equal(t, "Ansys GPT search", resp.Metadata[MetaFunction])
+
+	// idempotent across service hops
+	again := FromResponse(resp).Response(false)
+	assert.Equal(t, resp.Message, again.Message)
+	assert.Equal(t, resp.Metadata[MetaDetail], again.Metadata[MetaDetail])
+
+	// the default message adds no detail
+	assert.NotContains(t, New(InternalError).Response(false).Metadata, MetaDetail)
+}
+
+func TestUserFixableErrorKeepsSpecificMessage(t *testing.T) {
+	resp := Newf(LlmModelNotFound, "Azure OpenAI: the model or deployment was not found (HTTP 404).").Response(false)
+	assert.Equal(t, "Azure OpenAI: the model or deployment was not found (HTTP 404).", resp.Message)
+	assert.NotContains(t, resp.Metadata, MetaDetail)
 }
