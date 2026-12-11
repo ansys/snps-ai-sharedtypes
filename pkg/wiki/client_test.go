@@ -24,6 +24,7 @@ package wiki
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -31,6 +32,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/ansys/snps-ai-sharedtypes/pkg/apierror"
 )
 
 // captured records what the fake wiki server saw on the last request.
@@ -647,19 +650,30 @@ func TestErrorStatusText(t *testing.T) {
 		name   string
 		status int
 		body   string
+		reason apierror.Reason
 		want   string
 	}{
-		{"wiki_error", http.StatusNotFound, `{"error":"database \"ghost\" not found"}`, `unexpected status code: 404 "database \"ghost\" not found"`},
-		{"other_body", http.StatusBadGateway, "bad gateway", `unexpected status code: 502 "bad gateway"`},
-		{"long_body", http.StatusBadGateway, strings.Repeat("x", 1<<17), fmt.Sprintf("unexpected status code: 502 %q", strings.Repeat("x", 1<<16))},
+		{"wiki_error", http.StatusNotFound, `{"error":"database \"ghost\" not found"}`, apierror.ResourceNotFound, `unexpected status code: 404 "database \"ghost\" not found"`},
+		{"other_body", http.StatusBadGateway, "bad gateway", apierror.DependencyUnavailable, `unexpected status code: 502 "bad gateway"`},
+		{"long_body", http.StatusBadGateway, strings.Repeat("x", 1<<17), apierror.DependencyUnavailable, fmt.Sprintf("unexpected status code: 502 %q", strings.Repeat("x", 1<<16))},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var rec captured
 			c := newTestClient(t, "test-key", tc.status, tc.body, &rec)
 			_, err := c.GetDatabaseInfo(GetDatabaseInfoRequest{Name: "ghost"})
-			if err == nil || err.Error() != tc.want {
-				t.Errorf("error = %v, want %s", err, tc.want)
+			apiErr, ok := apierror.As(err)
+			if !ok {
+				t.Fatalf("error = %v, want an *apierror.Error", err)
+			}
+			if apiErr.Reason != tc.reason {
+				t.Errorf("reason = %s, want %s", apiErr.Reason, tc.reason)
+			}
+			if apiErr.Metadata[apierror.MetaDependency] != apierror.DepKnowledgeWiki {
+				t.Errorf("dependency = %q, want %q", apiErr.Metadata[apierror.MetaDependency], apierror.DepKnowledgeWiki)
+			}
+			if cause := errors.Unwrap(err); cause == nil || cause.Error() != tc.want {
+				t.Errorf("cause = %v, want %s", cause, tc.want)
 			}
 		})
 	}

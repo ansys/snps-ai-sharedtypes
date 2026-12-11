@@ -29,6 +29,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/ansys/snps-ai-sharedtypes/pkg/apierror"
 	"github.com/ansys/snps-ai-sharedtypes/pkg/clients"
 	"github.com/ansys/snps-ai-sharedtypes/pkg/clients/flowkitclient"
 	"github.com/ansys/snps-ai-sharedtypes/pkg/sharedtypes"
@@ -171,12 +172,23 @@ func RunFunction(functionName string, inputs map[string]sharedtypes.FilledInputO
 	defer func() {
 		r := recover()
 		if r != nil {
-			err = fmt.Errorf("panic occured in RunFunction: %v", r)
+			err = apierror.ClassifyPanic(r, apierror.InternalError).WithFunction(functionName)
 		}
 	}()
 
 	// Get function definition
-	functionDefinition := flowkitclient.AvailableFunctions[functionName]
+	functionDefinition, ok := flowkitclient.AvailableFunctions[functionName]
+	if !ok {
+		return nil, apierror.Newf(apierror.FunctionNotFound, "The function '%s' is not available.", functionName).
+			WithMeta(apierror.MetaFunction, functionName)
+	}
+	displayName := functionDefinition.DisplayName
+	if displayName == "" {
+		displayName = functionName
+	}
+	internalError := func(format string, err error) error {
+		return apierror.New(apierror.InternalError).WithFunction(displayName).Wrap(fmt.Errorf(format, err))
+	}
 
 	// Create input dict
 	inputDict := map[string]interface{}{}
@@ -193,15 +205,13 @@ func RunFunction(functionName string, inputs map[string]sharedtypes.FilledInputO
 	// Add inputDict as the request body
 	reqBody, err := json.Marshal(inputDict)
 	if err != nil {
-		errorMessage := fmt.Errorf("error marshalling inputDict: %v", err)
-		return nil, errorMessage
+		return nil, apierror.New(apierror.TypeMismatch).WithFunction(displayName).Wrap(fmt.Errorf("error marshalling inputDict: %w", err))
 	}
 
 	// Create a new HTTP POST request
 	req, err := http.NewRequest("POST", functionDefinition.FlowkitUrl+functionDefinition.Path, bytes.NewBuffer(reqBody))
 	if err != nil {
-		errorMessage := fmt.Errorf("error creating POST request: %v", err)
-		return nil, errorMessage
+		return nil, internalError("error creating POST request: %w", err)
 	}
 
 	// Add the required header
@@ -211,41 +221,32 @@ func RunFunction(functionName string, inputs map[string]sharedtypes.FilledInputO
 	// Create a client and make the request
 	client, err := clients.GetHttpClient()
 	if err != nil {
-		errorMessage := fmt.Errorf("error getting HTTP client with cert: %v", err)
-		return nil, errorMessage
+		return nil, apierror.New(apierror.ServerMisconfigured).WithFunction(displayName).Wrap(fmt.Errorf("error getting HTTP client with cert: %w", err))
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		errorMessage := fmt.Errorf("error making POST request: %v", err)
-		return nil, errorMessage
+		return nil, apierror.FromTransport(err, apierror.DepFunctionRuntime, apierror.DependencyUnavailable).WithFunction(displayName)
 	}
 	defer resp.Body.Close()
 
 	// Check if the status code is OK (200)
 	if resp.StatusCode != http.StatusOK {
-		// Read the body of the response
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			errorMessage := fmt.Errorf("error reading response body: %v", err)
-			return nil, errorMessage
-		}
-		errorMessage := fmt.Errorf("error: received non-200 status code: %d, error message: %v", resp.StatusCode, string(body))
-		return nil, errorMessage
+		// Read the body of the response; it is only used for classification and the logs
+		body, _ := io.ReadAll(resp.Body)
+		return nil, apierror.FromHTTP(resp.StatusCode, body, apierror.DepFunctionRuntime, apierror.FunctionExecutionFailed).WithFunction(displayName)
 	}
 
 	// Read the body of the response
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		errorMessage := fmt.Errorf("error reading response body: %v", err)
-		return nil, errorMessage
+		return nil, apierror.FromTransport(err, apierror.DepFunctionRuntime, apierror.DependencyError).WithFunction(displayName)
 	}
 
 	// Unmarshal the JSON response into the struct
 	outputDict := map[string]interface{}{}
 	err = json.Unmarshal(body, &outputDict)
 	if err != nil {
-		errorMessage := fmt.Errorf("error unmarshalling JSON response: %v", err)
-		return nil, errorMessage
+		return nil, apierror.New(apierror.FunctionExecutionFailed).WithFunction(displayName).Wrap(fmt.Errorf("error unmarshalling JSON response: %w", err))
 	}
 
 	// Create the outputs map

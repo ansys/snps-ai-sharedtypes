@@ -30,6 +30,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/ansys/snps-ai-sharedtypes/pkg/apierror"
 	"github.com/ansys/snps-ai-sharedtypes/pkg/clients"
 	"github.com/ansys/snps-ai-sharedtypes/pkg/flowkitgrpc"
 	"github.com/ansys/snps-ai-sharedtypes/pkg/logging"
@@ -252,20 +253,21 @@ func RunFunction(ctx *logging.ContextMap, functionName string, inputs map[string
 	defer func() {
 		r := recover()
 		if r != nil {
-			err = fmt.Errorf("panic occurred in RunFunction of function '%v': %v", functionName, r)
+			err = apierror.ClassifyPanic(r, apierror.InternalError).WithFunction(functionDisplayName(functionName))
 		}
 	}()
 
 	// Get function definition
 	functionDef, ok := AvailableFunctions[functionName]
 	if !ok {
-		return nil, fmt.Errorf("function '%s' not found in available functions", functionName)
+		return nil, functionNotFoundError(functionName)
 	}
+	displayName := functionDisplayName(functionName)
 
 	// Set up a connection to the server.
 	c, conn, err := createClient(functionDef.FlowkitUrl, functionDef.ApiKey)
 	if err != nil {
-		return nil, fmt.Errorf("unable to connect to external function gRPC: %v", err)
+		return nil, apierror.FromTransport(err, apierror.DepFunctionRuntime, apierror.DependencyUnavailable).WithFunction(displayName)
 	}
 	defer conn.Close()
 
@@ -276,7 +278,7 @@ func RunFunction(ctx *logging.ContextMap, functionName string, inputs map[string
 	// get logging metadata from context
 	ctxWithMetadata, err := logging.CreateMetaDataFromCtx(ctx, ctxWithCancel)
 	if err != nil {
-		return nil, fmt.Errorf("error adding metadata: %v", err)
+		return nil, apierror.New(apierror.InternalError).Wrap(fmt.Errorf("error adding metadata: %w", err))
 	}
 
 	// Convert inputs to gRPC format based on order from function definition
@@ -294,10 +296,10 @@ func RunFunction(ctx *logging.ContextMap, functionName string, inputs map[string
 			// found: convert value to string
 			stringValue, exists, err := typeconverters.ConvertGivenTypeToString(value.Value, inputDef.GoType)
 			if err != nil {
-				return nil, fmt.Errorf("error converting input '%s' for function '%v' to string: %v", inputDef.Name, functionName, err)
+				return nil, inputTypeMismatchError(displayName, inputDef.Name, inputDef.GoType, err)
 			}
 			if !exists {
-				return nil, fmt.Errorf("type '%s' does not exist in typeconverters.ConvertGivenTypeToString", inputDef.Name)
+				return nil, unsupportedTypeError(displayName, inputDef.Name, inputDef.GoType)
 			}
 			grpcInput.Value = stringValue
 
@@ -320,7 +322,7 @@ func RunFunction(ctx *logging.ContextMap, functionName string, inputs map[string
 	// Call RunFunction (bidirectional streaming)
 	stream, err := c.RunFunction(ctxWithMetadata)
 	if err != nil {
-		return nil, fmt.Errorf("error in external function gRPC RunFunction for function '%v': %v", functionName, err)
+		return nil, functionCallError(err, displayName)
 	}
 
 	// Send the initial message with function inputs
@@ -329,7 +331,7 @@ func RunFunction(ctx *logging.ContextMap, functionName string, inputs map[string
 		Inputs: grpcInputs,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("error sending initial message in RunFunction for function '%v': %v", functionName, err)
+		return nil, functionCallError(err, displayName)
 	}
 
 	// Launch goroutine to forward messages from responseChannelToServer to the server
@@ -360,16 +362,14 @@ out:
 	for {
 		res, err := stream.Recv()
 		if err != nil && err != io.EOF {
-			err := fmt.Errorf("error receiving stream for RunFunction '%v': %v", functionName, err)
-			logging.Log.Error(ctx, err)
 			cleanupApprovals()
-			return nil, err
+			return nil, functionCallError(err, displayName)
 		}
 		if err == io.EOF {
-			err := fmt.Errorf("received EOF before the final response for RunFunction '%v'", functionName)
-			logging.Log.Error(ctx, err)
 			cleanupApprovals()
-			return nil, err
+			return nil, apierror.New(apierror.FunctionExecutionFailed).
+				WithFunction(displayName).
+				Wrap(fmt.Errorf("received EOF before the final response for RunFunction '%v'", functionName))
 		}
 
 		// Handle the response based on its type
@@ -461,9 +461,13 @@ out:
 
 						// send error message to client if response is not valid and wait for a new response
 						if !validResponse {
+							invalidOption := apierror.Newf(apierror.InvalidRequest, "'%v' is not a valid option for this approval request.", approvalResponse).
+								WithHint("Choose one of: %v.", strings.Join(res.ApprovalOptions, ", ")).
+								WithField("approval_response")
 							responseChannel <- sharedtypes.ClientResponse{
-								Type:     "error_message",
-								ChatData: fmt.Sprintf("Invalid approval response '%v' for instruction ID '%v'. Please choose from the available options: %v", approvalResponse, res.InstructionId, res.ApprovalOptions),
+								InstructionId: res.InstructionId,
+								Type:          "error",
+								Error:         apierror.ToClient(ctx, invalidOption),
 							}
 						} else {
 							// valid response, break the loop
@@ -490,10 +494,10 @@ out:
 
 		default:
 			// unknown type
-			err := fmt.Errorf("unknown response type '%v' received from RunFunction '%v'", res.Type, functionName)
-			logging.Log.Error(ctx, err)
 			cleanupApprovals()
-			return nil, err
+			return nil, apierror.New(apierror.InternalError).
+				WithFunction(displayName).
+				Wrap(fmt.Errorf("unknown response type '%v' received from RunFunction '%v'", res.Type, functionName))
 		}
 	}
 
@@ -540,10 +544,13 @@ out:
 		// convert value to Go type
 		value, exists, err := typeconverters.ConvertStringToGivenType(output.Value, output.GoType)
 		if err != nil {
-			return nil, fmt.Errorf("error converting output '%s' with value '%v' for function '%v' to Go type: %v", output.Name, output.Value, functionName, err)
+			return nil, apierror.Newf(apierror.FunctionExecutionFailed, "The function returned a value for output '%s' that is not of type %s.", output.Name, output.GoType).
+				WithFunction(displayName).
+				WithField(output.Name).
+				Wrap(err)
 		}
 		if !exists {
-			return nil, fmt.Errorf("type '%s' does not exist in typeconverters.ConvertStringToGivenType", output.Name)
+			return nil, unsupportedTypeError(displayName, output.Name, output.GoType)
 		}
 
 		// Save the output to the map
@@ -573,20 +580,21 @@ func StreamFunction(ctx *logging.ContextMap, functionName string, inputs map[str
 	defer func() {
 		r := recover()
 		if r != nil {
-			err = fmt.Errorf("panic occured in StreamFunction for function '%v': %v", functionName, r)
+			err = apierror.ClassifyPanic(r, apierror.InternalError).WithFunction(functionDisplayName(functionName))
 		}
 	}()
 
 	// Get function definition
 	functionDef, ok := AvailableFunctions[functionName]
 	if !ok {
-		return nil, nil, fmt.Errorf("function '%s' not found in available functions", functionName)
+		return nil, nil, functionNotFoundError(functionName)
 	}
+	displayName := functionDisplayName(functionName)
 
 	// Set up a connection to the server.
 	c, conn, err := createClient(functionDef.FlowkitUrl, functionDef.ApiKey)
 	if err != nil {
-		return nil, nil, fmt.Errorf("unable to connect to external function gRPC: %v", err)
+		return nil, nil, apierror.FromTransport(err, apierror.DepFunctionRuntime, apierror.DependencyUnavailable).WithFunction(displayName)
 	}
 
 	// Create a context with a cancel
@@ -597,7 +605,7 @@ func StreamFunction(ctx *logging.ContextMap, functionName string, inputs map[str
 	if err != nil {
 		conn.Close()
 		cancel()
-		return nil, nil, fmt.Errorf("error adding metadata: %v", err)
+		return nil, nil, apierror.New(apierror.InternalError).Wrap(fmt.Errorf("error adding metadata: %w", err))
 	}
 
 	// Convert inputs to gRPC format based on order from function definition
@@ -617,12 +625,12 @@ func StreamFunction(ctx *logging.ContextMap, functionName string, inputs map[str
 			if err != nil {
 				conn.Close()
 				cancel()
-				return nil, nil, fmt.Errorf("error converting input '%s' for function '%v' to string: %v", inputDef.Name, functionName, err)
+				return nil, nil, inputTypeMismatchError(displayName, inputDef.Name, inputDef.GoType, err)
 			}
 			if !exists {
 				conn.Close()
 				cancel()
-				return nil, nil, fmt.Errorf("type '%s' does not exist in typeconverters.ConvertGivenTypeToString", inputDef.Name)
+				return nil, nil, unsupportedTypeError(displayName, inputDef.Name, inputDef.GoType)
 			}
 			grpcInput.Value = stringValue
 
@@ -640,7 +648,7 @@ func StreamFunction(ctx *logging.ContextMap, functionName string, inputs map[str
 	if err != nil {
 		conn.Close()
 		cancel()
-		return nil, nil, fmt.Errorf("error in external function gRPC StreamFunction for function '%v': %v", functionName, err)
+		return nil, nil, functionCallError(err, displayName)
 	}
 
 	// Send the initial message with function inputs
@@ -651,7 +659,7 @@ func StreamFunction(ctx *logging.ContextMap, functionName string, inputs map[str
 	if err != nil {
 		conn.Close()
 		cancel()
-		return nil, nil, fmt.Errorf("error sending initial message in StreamFunction for function '%v': %v", functionName, err)
+		return nil, nil, functionCallError(err, displayName)
 	}
 
 	// Create channels
@@ -659,7 +667,7 @@ func StreamFunction(ctx *logging.ContextMap, functionName string, inputs map[str
 	interruptCh := make(chan string, 400)
 
 	// Receive the stream from the server
-	go receiveStreamFromServer(ctx, stream, &streamChannel, conn, cancel, functionName)
+	go receiveStreamFromServer(ctx, stream, &streamChannel, conn, cancel, displayName)
 
 	// Send interrupts to the server
 	go sendInterruptsToServer(ctx, stream, &interruptCh, functionName)
@@ -672,21 +680,30 @@ func StreamFunction(ctx *logging.ContextMap, functionName string, inputs map[str
 // Parameters:
 //   - stream: the stream from the server
 //   - streamChannel: the channel to send the stream to
-func receiveStreamFromServer(ctx *logging.ContextMap, stream flowkitgrpc.ExternalFunctions_StreamFunctionClient, streamChannel *chan string, conn *grpc.ClientConn, cancel context.CancelFunc, functionName string) {
+func receiveStreamFromServer(ctx *logging.ContextMap, stream flowkitgrpc.ExternalFunctions_StreamFunctionClient, streamChannel *chan string, conn *grpc.ClientConn, cancel context.CancelFunc, displayName string) {
+	// Always release the connection and close the channel, so consumers never wait forever.
+	defer func() {
+		_ = conn.Close()
+		cancel()
+		close(*streamChannel)
+	}()
 	defer func() {
 		r := recover()
 		if r != nil {
-			logging.Log.Errorf(ctx, "Panic occured in receiveStreamFromServer for function '%v': %v", functionName, r)
+			*streamChannel <- apierror.StreamErrorChunk(ctx, apierror.ClassifyPanic(r, apierror.InternalError).WithFunction(displayName))
 		}
 	}()
 
 	// Receive the stream from the server
 	for {
 		res, err := stream.Recv()
-		if err != nil && err != io.EOF {
-			logging.Log.Errorf(ctx, "error receiving stream for function '%v': %v", functionName, err)
-			*streamChannel <- fmt.Sprintf("$&$error$&$:$&$%v$&$", err)
-			break
+		if err == io.EOF {
+			// server closed the stream without a final message
+			return
+		}
+		if err != nil {
+			*streamChannel <- apierror.StreamErrorChunk(ctx, functionCallError(err, displayName))
+			return
 		}
 
 		// Send the stream to the channel
@@ -694,14 +711,45 @@ func receiveStreamFromServer(ctx *logging.ContextMap, stream flowkitgrpc.Externa
 
 		// end if isLast is true
 		if res.IsLast {
-			break
+			return
 		}
 	}
+}
 
-	// Close the channel
-	conn.Close()
-	cancel()
-	close(*streamChannel)
+// functionDisplayName returns the display name of a function, falling back to its name.
+func functionDisplayName(functionName string) string {
+	if def, ok := AvailableFunctions[functionName]; ok && def.DisplayName != "" {
+		return def.DisplayName
+	}
+	return functionName
+}
+
+// functionNotFoundError is returned when a workflow references a function that is not available.
+func functionNotFoundError(functionName string) *apierror.Error {
+	return apierror.Newf(apierror.FunctionNotFound, "The function '%s' is not available.", functionName).
+		WithMeta(apierror.MetaFunction, functionName)
+}
+
+// functionCallError classifies an error returned by a gRPC call to the function runtime.
+// Errors classified by the function itself (for example LLM errors) are preserved.
+func functionCallError(err error, displayName string) *apierror.Error {
+	return apierror.FromGRPC(err, apierror.DepFunctionRuntime, apierror.FunctionExecutionFailed).WithFunction(displayName)
+}
+
+// inputTypeMismatchError is returned when an input value cannot be converted to the type expected by the function.
+func inputTypeMismatchError(displayName, inputName, goType string, cause error) *apierror.Error {
+	return apierror.Newf(apierror.TypeMismatch, "The value of input '%s' is not of the expected type %s.", inputName, goType).
+		WithFunction(displayName).
+		WithField(inputName).
+		Wrap(cause)
+}
+
+// unsupportedTypeError is returned when a function definition uses a type that cannot be converted.
+func unsupportedTypeError(displayName, name, goType string) *apierror.Error {
+	return apierror.New(apierror.InternalError).
+		WithFunction(displayName).
+		WithField(name).
+		Wrap(fmt.Errorf("type '%s' of '%s' is not supported by the type converters", goType, name))
 }
 
 // sendInterruptsToServer listens to the interrupt channel and sends messages to the server via gRPC
@@ -788,7 +836,10 @@ func createClient(url string, apiKey string) (client flowkitgrpc.ExternalFunctio
 
 	// Add the API key if it is set
 	if apiKey != "" {
-		opts = append(opts, grpc.WithUnaryInterceptor(apiKeyInterceptor(apiKey)))
+		opts = append(opts,
+			grpc.WithUnaryInterceptor(apiKeyInterceptor(apiKey)),
+			grpc.WithStreamInterceptor(apiKeyStreamInterceptor(apiKey)),
+		)
 	}
 
 	// Set max message size to 1GB
@@ -840,5 +891,33 @@ func apiKeyInterceptor(apiKey string) grpc.UnaryClientInterceptor {
 
 		// Invoke the RPC with the modified context
 		return invoker(ctx, method, req, reply, cc, opts...)
+	}
+}
+
+// apiKeyStreamInterceptor is the streaming counterpart of apiKeyInterceptor. It adds the
+// API key to the metadata of streaming calls (RunFunction, StreamFunction).
+//
+// Parameters:
+//   - apiKey: the API key to add to the context metadata
+//
+// Returns:
+//   - grpc.StreamClientInterceptor: the interceptor that adds the API key to the context metadata
+func apiKeyStreamInterceptor(apiKey string) grpc.StreamClientInterceptor {
+	return func(
+		ctx context.Context,
+		desc *grpc.StreamDesc,
+		cc *grpc.ClientConn,
+		method string,
+		streamer grpc.Streamer,
+		opts ...grpc.CallOption,
+	) (grpc.ClientStream, error) {
+		md, ok := metadata.FromOutgoingContext(ctx)
+		if !ok {
+			md = metadata.MD{}
+		} else {
+			md = md.Copy()
+		}
+		md.Set("x-api-key", apiKey)
+		return streamer(metadata.NewOutgoingContext(ctx, md), desc, cc, method, opts...)
 	}
 }

@@ -30,6 +30,7 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/ansys/snps-ai-sharedtypes/pkg/apierror"
 	"github.com/ansys/snps-ai-sharedtypes/pkg/clients"
 	"go.uber.org/zap"
 )
@@ -102,6 +103,26 @@ func (client Client) post(u string, body any) (*http.Response, error) {
 // maxErrorBody bounds the error body read into an error message.
 const maxErrorBody = 1 << 16
 
+// statusError classifies a non-success response of the wiki. The cause carries the
+// status code and the wiki's error message for the logs.
+func statusError(statusCode int, cause error) *apierror.Error {
+	var e *apierror.Error
+	switch statusCode {
+	case http.StatusNotFound:
+		e = apierror.Newf(apierror.ResourceNotFound, "The requested knowledge wiki entry does not exist.").
+			WithMeta(apierror.MetaResource, "knowledge_wiki_entry")
+	case http.StatusUnauthorized, http.StatusForbidden:
+		e = apierror.New(apierror.ServerMisconfigured)
+	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
+		e = apierror.New(apierror.DependencyTimeout)
+	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable:
+		e = apierror.New(apierror.DependencyUnavailable)
+	default:
+		e = apierror.New(apierror.DependencyError)
+	}
+	return e.WithDependency(apierror.DepKnowledgeWiki).Wrap(cause)
+}
+
 // postJSON posts body to an /api/v1 operation and decodes the JSON response into T.
 func postJSON[T any](client Client, op string, body any) (T, error) {
 	var zero T
@@ -127,7 +148,7 @@ func postJSON[T any](client Client, op string, body any) (T, error) {
 		if json.Unmarshal(errBody, &msg) == nil && msg.Error != "" {
 			errBody = []byte(msg.Error)
 		}
-		return zero, fmt.Errorf("unexpected status code: %v %q", resp.StatusCode, errBody)
+		return zero, statusError(resp.StatusCode, fmt.Errorf("unexpected status code: %v %q", resp.StatusCode, errBody))
 	}
 
 	var r T
@@ -155,7 +176,7 @@ func (client Client) Health() (HealthResponse, error) {
 	}()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return HealthResponse{}, fmt.Errorf("unexpected status code: %v", resp.StatusCode)
+		return HealthResponse{}, statusError(resp.StatusCode, fmt.Errorf("unexpected status code: %v", resp.StatusCode))
 	}
 
 	var r HealthResponse
@@ -182,7 +203,7 @@ func (client Client) GetHealth() (bool, error) {
 	}()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return false, fmt.Errorf("unexpected status code: %v", resp.StatusCode)
+		return false, statusError(resp.StatusCode, fmt.Errorf("unexpected status code: %v", resp.StatusCode))
 	}
 
 	return true, nil

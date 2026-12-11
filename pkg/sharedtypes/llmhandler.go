@@ -76,10 +76,21 @@ func (hr *HandlerResponse) HasToolCalls() bool {
 	return len(hr.ToolCalls) > 0
 }
 
-// ErrorResponse represents the error response sent to the client when something fails during the processing of the request.
+// ErrorResponse is the structured error sent to clients and between services.
+//
+// Build it with the apierror package (apierror.ToClient / apierror.ToInternal)
+// rather than by hand. See the "Error reference" page of the documentation.
 type ErrorResponse struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
+	Code          int               `json:"code"`               // HTTP-equivalent status code, e.g. 404
+	Status        string            `json:"status"`             // canonical status name, e.g. "NOT_FOUND"
+	Reason        string            `json:"reason"`             // stable UPPER_SNAKE reason, e.g. "WORKFLOW_NOT_FOUND"
+	Message       string            `json:"message"`            // client-facing message
+	Hint          string            `json:"hint,omitempty"`     // what to check or how to fix it
+	Metadata      map[string]string `json:"metadata,omitempty"` // location and context, e.g. node_id, function
+	Retryable     bool              `json:"retryable"`          // whether retrying the same request can succeed
+	RunTerminated bool              `json:"run_terminated"`     // whether the workflow run ended because of this error
+	ErrorId       string            `json:"error_id,omitempty"` // correlates the error with the server logs
+	Debug         string            `json:"debug,omitempty"`    // internal details; only set when production mode is off
 }
 
 // TransferDetails holds communication channels for the websocket listener and writer.
