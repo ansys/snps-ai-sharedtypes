@@ -560,8 +560,10 @@ type ConnectionStatus struct {
 	WorkflowRunId string `protobuf:"bytes,2,opt,name=workflow_run_id,json=workflowRunId,proto3" json:"workflow_run_id,omitempty"`
 	// Maximum number of snapshots that can be stored in the database per workflow run
 	MaxNumberOfSnapshots int32 `protobuf:"varint,3,opt,name=max_number_of_snapshots,json=maxNumberOfSnapshots,proto3" json:"max_number_of_snapshots,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// Error; set if the connection status is "failed"
+	Error         *ErrorResponse `protobuf:"bytes,4,opt,name=error,proto3" json:"error,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ConnectionStatus) Reset() {
@@ -615,13 +617,22 @@ func (x *ConnectionStatus) GetMaxNumberOfSnapshots() int32 {
 	return 0
 }
 
+func (x *ConnectionStatus) GetError() *ErrorResponse {
+	if x != nil {
+		return x.Error
+	}
+	return nil
+}
+
 // AuthenticationStatus is the message to indicate failing authentication after client sends a session context message with authentication enabled.
 type AuthenticationStatus struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Authentication status; can only be "failed"
 	AuthenticationStatus string `protobuf:"bytes,1,opt,name=authenticationStatus,proto3" json:"authenticationStatus,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// Error describing why authentication failed
+	Error         *ErrorResponse `protobuf:"bytes,2,opt,name=error,proto3" json:"error,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *AuthenticationStatus) Reset() {
@@ -659,6 +670,13 @@ func (x *AuthenticationStatus) GetAuthenticationStatus() string {
 		return x.AuthenticationStatus
 	}
 	return ""
+}
+
+func (x *AuthenticationStatus) GetError() *ErrorResponse {
+	if x != nil {
+		return x.Error
+	}
+	return nil
 }
 
 // ClientResponse is the message to send a response to the client.
@@ -1072,13 +1090,29 @@ func (x *ToolCall) GetInput() *structpb.Struct {
 	return nil
 }
 
-// ErrorResponse is the message to send an error response to the client.
+// ErrorResponse is the structured error sent to the client. See the "Error reference" page of the documentation.
 type ErrorResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Error code
+	// HTTP-equivalent status code, e.g. 404
 	Code int32 `protobuf:"varint,1,opt,name=code,proto3" json:"code,omitempty"`
-	// Error message
-	Message       string `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
+	// Client-facing error message
+	Message string `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
+	// Canonical status name, e.g. "NOT_FOUND"
+	Status string `protobuf:"bytes,3,opt,name=status,proto3" json:"status,omitempty"`
+	// Stable machine-readable reason, e.g. "WORKFLOW_NOT_FOUND"; branch on this, not on the message
+	Reason string `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
+	// What to check or how to fix the problem
+	Hint string `protobuf:"bytes,5,opt,name=hint,proto3" json:"hint,omitempty"`
+	// Location and context of the error, e.g. "node_id", "function", "dependency"
+	Metadata map[string]string `protobuf:"bytes,6,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Whether retrying the same request can succeed
+	Retryable bool `protobuf:"varint,7,opt,name=retryable,proto3" json:"retryable,omitempty"`
+	// Whether the workflow run ended because of this error
+	RunTerminated bool `protobuf:"varint,8,opt,name=run_terminated,json=runTerminated,proto3" json:"run_terminated,omitempty"`
+	// Correlates the error with the server logs
+	ErrorId string `protobuf:"bytes,9,opt,name=error_id,json=errorId,proto3" json:"error_id,omitempty"`
+	// Internal details; only set when the server is not in production mode
+	Debug         string `protobuf:"bytes,10,opt,name=debug,proto3" json:"debug,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1123,6 +1157,62 @@ func (x *ErrorResponse) GetCode() int32 {
 func (x *ErrorResponse) GetMessage() string {
 	if x != nil {
 		return x.Message
+	}
+	return ""
+}
+
+func (x *ErrorResponse) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *ErrorResponse) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *ErrorResponse) GetHint() string {
+	if x != nil {
+		return x.Hint
+	}
+	return ""
+}
+
+func (x *ErrorResponse) GetMetadata() map[string]string {
+	if x != nil {
+		return x.Metadata
+	}
+	return nil
+}
+
+func (x *ErrorResponse) GetRetryable() bool {
+	if x != nil {
+		return x.Retryable
+	}
+	return false
+}
+
+func (x *ErrorResponse) GetRunTerminated() bool {
+	if x != nil {
+		return x.RunTerminated
+	}
+	return false
+}
+
+func (x *ErrorResponse) GetErrorId() string {
+	if x != nil {
+		return x.ErrorId
+	}
+	return ""
+}
+
+func (x *ErrorResponse) GetDebug() string {
+	if x != nil {
+		return x.Debug
 	}
 	return ""
 }
@@ -1183,13 +1273,15 @@ const file_pkg_agentgrpc_agent_proto_rawDesc = "" +
 	"\fadd_positive\x18\x02 \x01(\bR\vaddPositive\x12!\n" +
 	"\fadd_negative\x18\x03 \x01(\bR\vaddNegative\x12'\n" +
 	"\x0fremove_positive\x18\x04 \x01(\bR\x0eremovePositive\x12'\n" +
-	"\x0fremove_negative\x18\x05 \x01(\bR\x0eremoveNegative\"\x9d\x01\n" +
+	"\x0fremove_negative\x18\x05 \x01(\bR\x0eremoveNegative\"\xcd\x01\n" +
 	"\x10ConnectionStatus\x12*\n" +
 	"\x10connectionStatus\x18\x01 \x01(\tR\x10connectionStatus\x12&\n" +
 	"\x0fworkflow_run_id\x18\x02 \x01(\tR\rworkflowRunId\x125\n" +
-	"\x17max_number_of_snapshots\x18\x03 \x01(\x05R\x14maxNumberOfSnapshots\"J\n" +
+	"\x17max_number_of_snapshots\x18\x03 \x01(\x05R\x14maxNumberOfSnapshots\x12.\n" +
+	"\x05error\x18\x04 \x01(\v2\x18.agentgrpc.ErrorResponseR\x05error\"z\n" +
 	"\x14AuthenticationStatus\x122\n" +
-	"\x14authenticationStatus\x18\x01 \x01(\tR\x14authenticationStatus\"\xf1\a\n" +
+	"\x14authenticationStatus\x18\x01 \x01(\tR\x14authenticationStatus\x12.\n" +
+	"\x05error\x18\x02 \x01(\v2\x18.agentgrpc.ErrorResponseR\x05error\"\xf1\a\n" +
 	"\x0eClientResponse\x12%\n" +
 	"\x0einstruction_id\x18\x01 \x01(\tR\rinstructionId\x12\x12\n" +
 	"\x04type\x18\x02 \x01(\tR\x04type\x12\x17\n" +
@@ -1229,10 +1321,22 @@ const file_pkg_agentgrpc_agent_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04type\x18\x02 \x01(\tR\x04type\x12\x12\n" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12-\n" +
-	"\x05input\x18\x04 \x01(\v2\x17.google.protobuf.StructR\x05input\"=\n" +
+	"\x05input\x18\x04 \x01(\v2\x17.google.protobuf.StructR\x05input\"\xf8\x02\n" +
 	"\rErrorResponse\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\x05R\x04code\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage2V\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\x12\x16\n" +
+	"\x06status\x18\x03 \x01(\tR\x06status\x12\x16\n" +
+	"\x06reason\x18\x04 \x01(\tR\x06reason\x12\x12\n" +
+	"\x04hint\x18\x05 \x01(\tR\x04hint\x12B\n" +
+	"\bmetadata\x18\x06 \x03(\v2&.agentgrpc.ErrorResponse.MetadataEntryR\bmetadata\x12\x1c\n" +
+	"\tretryable\x18\a \x01(\bR\tretryable\x12%\n" +
+	"\x0erun_terminated\x18\b \x01(\bR\rrunTerminated\x12\x19\n" +
+	"\berror_id\x18\t \x01(\tR\aerrorId\x12\x14\n" +
+	"\x05debug\x18\n" +
+	" \x01(\tR\x05debug\x1a;\n" +
+	"\rMetadataEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x012V\n" +
 	"\vWorkflowRun\x12G\n" +
 	"\vRunWorkflow\x12\x18.agentgrpc.ClientMessage\x1a\x18.agentgrpc.ServerMessage\"\x00(\x010\x01B\rZ\v./agentgrpcb\x06proto3"
 
@@ -1248,7 +1352,7 @@ func file_pkg_agentgrpc_agent_proto_rawDescGZIP() []byte {
 	return file_pkg_agentgrpc_agent_proto_rawDescData
 }
 
-var file_pkg_agentgrpc_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
+var file_pkg_agentgrpc_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_pkg_agentgrpc_agent_proto_goTypes = []any{
 	(*ClientMessage)(nil),        // 0: agentgrpc.ClientMessage
 	(*ServerMessage)(nil),        // 1: agentgrpc.ServerMessage
@@ -1265,7 +1369,8 @@ var file_pkg_agentgrpc_agent_proto_goTypes = []any{
 	nil,                          // 12: agentgrpc.SessionContext.VariablesEntry
 	nil,                          // 13: agentgrpc.ClientRequest.VariableValuesEntry
 	nil,                          // 14: agentgrpc.ClientResponse.VariableValuesEntry
-	(*structpb.Struct)(nil),      // 15: google.protobuf.Struct
+	nil,                          // 15: agentgrpc.ErrorResponse.MetadataEntry
+	(*structpb.Struct)(nil),      // 16: google.protobuf.Struct
 }
 var file_pkg_agentgrpc_agent_proto_depIdxs = []int32{
 	2,  // 0: agentgrpc.ClientMessage.session_context:type_name -> agentgrpc.SessionContext
@@ -1276,19 +1381,22 @@ var file_pkg_agentgrpc_agent_proto_depIdxs = []int32{
 	12, // 5: agentgrpc.SessionContext.variables:type_name -> agentgrpc.SessionContext.VariablesEntry
 	13, // 6: agentgrpc.ClientRequest.variable_values:type_name -> agentgrpc.ClientRequest.VariableValuesEntry
 	4,  // 7: agentgrpc.ClientRequest.feedback:type_name -> agentgrpc.WorkflowFeedback
-	14, // 8: agentgrpc.ClientResponse.variable_values:type_name -> agentgrpc.ClientResponse.VariableValuesEntry
-	8,  // 9: agentgrpc.ClientResponse.commands_by_category:type_name -> agentgrpc.SlashCommandCategory
-	11, // 10: agentgrpc.ClientResponse.error:type_name -> agentgrpc.ErrorResponse
-	10, // 11: agentgrpc.ClientResponse.tool_call:type_name -> agentgrpc.ToolCall
-	9,  // 12: agentgrpc.SlashCommandCategory.commands:type_name -> agentgrpc.SlashCommand
-	15, // 13: agentgrpc.ToolCall.input:type_name -> google.protobuf.Struct
-	0,  // 14: agentgrpc.WorkflowRun.RunWorkflow:input_type -> agentgrpc.ClientMessage
-	1,  // 15: agentgrpc.WorkflowRun.RunWorkflow:output_type -> agentgrpc.ServerMessage
-	15, // [15:16] is the sub-list for method output_type
-	14, // [14:15] is the sub-list for method input_type
-	14, // [14:14] is the sub-list for extension type_name
-	14, // [14:14] is the sub-list for extension extendee
-	0,  // [0:14] is the sub-list for field type_name
+	11, // 8: agentgrpc.ConnectionStatus.error:type_name -> agentgrpc.ErrorResponse
+	11, // 9: agentgrpc.AuthenticationStatus.error:type_name -> agentgrpc.ErrorResponse
+	14, // 10: agentgrpc.ClientResponse.variable_values:type_name -> agentgrpc.ClientResponse.VariableValuesEntry
+	8,  // 11: agentgrpc.ClientResponse.commands_by_category:type_name -> agentgrpc.SlashCommandCategory
+	11, // 12: agentgrpc.ClientResponse.error:type_name -> agentgrpc.ErrorResponse
+	10, // 13: agentgrpc.ClientResponse.tool_call:type_name -> agentgrpc.ToolCall
+	9,  // 14: agentgrpc.SlashCommandCategory.commands:type_name -> agentgrpc.SlashCommand
+	16, // 15: agentgrpc.ToolCall.input:type_name -> google.protobuf.Struct
+	15, // 16: agentgrpc.ErrorResponse.metadata:type_name -> agentgrpc.ErrorResponse.MetadataEntry
+	0,  // 17: agentgrpc.WorkflowRun.RunWorkflow:input_type -> agentgrpc.ClientMessage
+	1,  // 18: agentgrpc.WorkflowRun.RunWorkflow:output_type -> agentgrpc.ServerMessage
+	18, // [18:19] is the sub-list for method output_type
+	17, // [17:18] is the sub-list for method input_type
+	17, // [17:17] is the sub-list for extension type_name
+	17, // [17:17] is the sub-list for extension extendee
+	0,  // [0:17] is the sub-list for field type_name
 }
 
 func init() { file_pkg_agentgrpc_agent_proto_init() }
@@ -1312,7 +1420,7 @@ func file_pkg_agentgrpc_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pkg_agentgrpc_agent_proto_rawDesc), len(file_pkg_agentgrpc_agent_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   15,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

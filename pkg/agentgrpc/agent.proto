@@ -128,12 +128,18 @@ message ConnectionStatus {
 
   // Maximum number of snapshots that can be stored in the database per workflow run
   int32 max_number_of_snapshots = 3;
+
+  // Error; set if the connection status is "failed"
+  ErrorResponse error = 4;
 }
 
 // AuthenticationStatus is the message to indicate failing authentication after client sends a session context message with authentication enabled.
 message AuthenticationStatus {
   // Authentication status; can only be "failed"
   string authenticationStatus = 1;
+
+  // Error describing why authentication failed
+  ErrorResponse error = 2;
 }
 
 // ClientResponse is the message to send a response to the client.
@@ -224,11 +230,35 @@ message ToolCall {
   google.protobuf.Struct input = 4;
 }
 
-// ErrorResponse is the message to send an error response to the client.
+// ErrorResponse is the structured error sent to the client. See the "Error reference" page of the documentation.
 message ErrorResponse {
-  // Error code
+  // HTTP-equivalent status code, e.g. 404
   int32 code = 1;
 
-  // Error message
+  // Client-facing error message
   string message = 2;
+
+  // Canonical status name, e.g. "NOT_FOUND"
+  string status = 3;
+
+  // Stable machine-readable reason, e.g. "WORKFLOW_NOT_FOUND"; branch on this, not on the message
+  string reason = 4;
+
+  // What to check or how to fix the problem
+  string hint = 5;
+
+  // Location and context of the error, e.g. "node_id", "function", "dependency"
+  map<string, string> metadata = 6;
+
+  // Whether retrying the same request can succeed
+  bool retryable = 7;
+
+  // Whether the workflow run ended because of this error
+  bool run_terminated = 8;
+
+  // Correlates the error with the server logs
+  string error_id = 9;
+
+  // Internal details; only set when the server is not in production mode
+  string debug = 10;
 }
