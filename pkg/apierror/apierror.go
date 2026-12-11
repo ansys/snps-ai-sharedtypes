@@ -408,13 +408,50 @@ var logError = func(ctx *logging.ContextMap, format string, args ...interface{})
 	logging.Log.Errorf(ctx, format, args...)
 }
 
+// logWarn is the logging hook for errors caused by the client; replaced in tests.
+var logWarn = func(ctx *logging.ContextMap, format string, args ...interface{}) {
+	defer func() { _ = recover() }() // the logger may not be initialized (tests, early startup)
+	if ctx == nil {
+		ctx = &logging.ContextMap{}
+	}
+	logging.Log.Warnf(ctx, format, args...)
+}
+
+// clientStatuses are the statuses of errors caused by the client (its request,
+// credentials or usage) rather than by the server.
+var clientStatuses = map[codes.Code]bool{
+	codes.InvalidArgument:   true,
+	codes.NotFound:          true,
+	codes.AlreadyExists:     true,
+	codes.PermissionDenied:  true,
+	codes.Unauthenticated:   true,
+	codes.Aborted:           true,
+	codes.Canceled:          true,
+	codes.OutOfRange:        true,
+	codes.ResourceExhausted: true,
+}
+
+// IsClientError reports whether an error was caused by the client and not by the
+// server: its status is a client status and it is not a product fault. Such errors
+// are logged as warnings, all others as errors.
+func IsClientError(e *Error) bool {
+	if e == nil {
+		return false
+	}
+	if info, known := Info(e.Reason); known && info.ProductFault {
+		return false
+	}
+	return clientStatuses[e.Status]
+}
+
 // productionMode reports whether the global config enables production mode.
 func productionMode() bool {
 	return config.GlobalConfig != nil && config.GlobalConfig.PRODUCTION_MODE
 }
 
 // Report classifies err (unclassified errors become INTERNAL_ERROR), assigns an
-// error_id if it has none, and logs the full error with the error_id once.
+// error_id if it has none, and logs the full error with the error_id once: as
+// warning if the client caused it (see IsClientError), otherwise as error.
 // Returns nil if err is nil.
 func Report(ctx *logging.ContextMap, err error) *Error {
 	if err == nil {
@@ -426,7 +463,11 @@ func Report(ctx *logging.ContextMap, err error) *Error {
 	}
 	if !e.reported {
 		e.reported = true
-		logError(ctx, "error_id=%s status=%s reason=%s metadata=%s: %s",
+		log := logError
+		if IsClientError(e) {
+			log = logWarn
+		}
+		log(ctx, "error_id=%s status=%s reason=%s metadata=%s: %s",
 			e.ErrorId, StatusName(e.Status), e.Reason, formatMetadata(e.Metadata), e.Error())
 	}
 	return e
