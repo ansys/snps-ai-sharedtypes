@@ -47,11 +47,14 @@ import (
 func captureLogs(t *testing.T) *[]string {
 	t.Helper()
 	logs := &[]string{}
-	original := logError
+	originalError, originalWarn := logError, logWarn
 	logError = func(_ *logging.ContextMap, format string, args ...interface{}) {
-		*logs = append(*logs, fmt.Sprintf(format, args...))
+		*logs = append(*logs, "ERROR "+fmt.Sprintf(format, args...))
 	}
-	t.Cleanup(func() { logError = original })
+	logWarn = func(_ *logging.ContextMap, format string, args ...interface{}) {
+		*logs = append(*logs, "WARN "+fmt.Sprintf(format, args...))
+	}
+	t.Cleanup(func() { logError, logWarn = originalError, originalWarn })
 	return logs
 }
 
@@ -384,4 +387,33 @@ func TestUserFixableErrorKeepsSpecificMessage(t *testing.T) {
 	resp := Newf(LlmModelNotFound, "Azure OpenAI: the model or deployment was not found (HTTP 404).").Response(false)
 	assert.Equal(t, "Azure OpenAI: the model or deployment was not found (HTTP 404).", resp.Message)
 	assert.NotContains(t, resp.Metadata, MetaDetail)
+}
+
+func TestReportLogLevel(t *testing.T) {
+	cases := []struct {
+		reason Reason
+		level  string
+	}{
+		{MissingField, "WARN"},
+		{InvalidRequest, "WARN"},
+		{WorkflowNotFound, "WARN"},
+		{ApiKeyInvalid, "WARN"},
+		{TokenExpired, "WARN"},
+		{LlmRateLimited, "WARN"},
+		{LlmContextLengthExceeded, "WARN"},
+		{Cancelled, "WARN"},
+		{InternalError, "ERROR"},
+		{FunctionExecutionFailed, "ERROR"},
+		{WorkflowDefinitionInvalid, "ERROR"},
+		{ServerMisconfigured, "ERROR"},
+		{LlmProviderAuthFailed, "ERROR"},
+		{DependencyUnavailable, "ERROR"},
+		{AuthMisconfigured, "ERROR"},
+	}
+	for _, c := range cases {
+		logs := captureLogs(t)
+		Report(nil, New(c.reason))
+		require.Len(t, *logs, 1, c.reason)
+		assert.True(t, strings.HasPrefix((*logs)[0], c.level+" "), "%s should be logged as %s: %s", c.reason, c.level, (*logs)[0])
+	}
 }
